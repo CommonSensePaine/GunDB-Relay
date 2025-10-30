@@ -1,0 +1,96 @@
+GUN-only relay/client build plan (privacy, security, performance parity with nostr-rs-relay)
+
+- **Parity targets**
+  - **Protocol behaviors**: Core event storage/query semantics equivalent to NIP-01/12/15/16/20/22/28/33/40/42 and NIP-11-like info document (exposed via HTTP).
+  - **Controls**: Rate limits (messages/sec, subs/min), size limits (event/ws), event kind allow/deny lists, scraper limiting, NIP-05 verification modes (disabled/passive/enforced), pay-to-relay hooks, deletion and expiration.
+
+- **Architecture**
+  - **Client (browser)**: GUN with radisk/rindexed (IndexedDB), offline-first cache, outbound queue, signature verify, selective sync, dictionary-based string interning (pubkeys/tags), EOSE-like app signal after hydration.
+  - **Relays (5 geo nodes)**: Node.js GUN servers (radisk, axe), full-mesh peering, TLS+WSS behind reverse proxy, CORS, per-node metrics/logs, snapshots to object storage, health checks and autoscaling.
+
+- **Data model (namespaces)**
+  - `nostr:v1/events/<id> -> event_compact` (with interned fields like `pubkey$` and tag SIDs)
+  - Indexes: `by_pubkey$/<sid>/<ts> -> {ref}`, `by_tag_e$/<sid>/<ts> -> {ref}`, `by_tag_p$/<sid>/<ts> -> {ref}`, `by_kind/<kind>/<ts> -> {ref}`
+  - Replaceables: `replaceable/<author$>/<kind> -> <id>`, `p_replaceable/<author$>/<kind>/<dparam$> -> <id>`
+  - Deletions: `tombstone/<target_id> -> {by:<author$>, at:<ts>}` (filter on read)
+  - Expirations: `expires/<ts>/<id> -> true` (janitor purges indexes + blobs)
+  - Dictionary: `dict/str/<sid> -> {s:"original"}` with in-memory LRU cache
+  - Moderation/config: `auth/whitelist`, `auth/blacklist`, `limits/*`, `nip05/cache`, `pay/state` (for hooks)
+
+- **Security & privacy**
+  - **Auth (NIP-42-like)**: Challenge/response endpoint; require signed proof for writes; optional session binding (short-lived). DMs (kinds 4/44/1059) readable only for authenticated recipient pubkey.
+  - **Verification (NIP-05)**: Modes disabled/passive/enforced with TTL cache and backoff; optional domain allow/deny.
+  - **PII minimization**: No IP persistence by default; optional proxy header logging; log rotation; configurable retention windows; optional encrypted namespaces for private data.
+  - **Abuse prevention**: Global rate limits, per-IP/pubkey shaping, kind filters, size caps, broadcast buffers, persistence backpressure.
+
+- **Performance**
+  - Secondary indexes with time-bounded keys; selective sync windows (e.g., 30–90 days).
+  - Backpressure: bounded broadcast/persist queues; batch puts; `axe` enabled.
+  - String interning with content-hash SIDs; local LRU; batched resolves.
+  - Periodic snapshots/compaction; cold storage export; lazy rehydration.
+
+- **Feature mapping tasks**
+  1) Scaffold Node GUN relay (Express + Gun.serve + radisk + axe), TLS/CORS via proxy.
+  2) HTTP `/.well-known/relay.json` (NIP-11-like), advertise limits/auth/policies.
+  3) Event ingest: verify signatures; implement kinds 0/1/2/3/4/7/28/33/40; enforce replaceable/param-replaceable rules; store compact + indexes.
+  4) Tag queries: serve via GUN keyspace; client SDK provides EOSE after initial hydration.
+  5) Limits & sizes: enforce messages/sec, subs/min, max_event_bytes, ws frame/message caps; bounded buffers.
+  6) AuthN: challenge endpoint; enforce for writes; DM gating for authenticated recipients.
+  7) NIP-05 worker: verify, cache, respect allow/deny lists; expose status in info document.
+  8) Pay-to-relay hooks: LNBits/CLN adapters; admission and cost-per-event gates.
+  9) Observability: metrics endpoint (Prometheus), structured logs, tracing.
+  10) Ops: snapshots/restore, S3-compatible exports, janitors (expire, prune tombstoned refs), health checks.
+
+- **Client deliverables**
+  - SDK: interning helpers, encode/decode, outbound queue, checkpoints per-scope, selective sync APIs, verification.
+  - App signals: hydration complete (EOSE), retry/backoff, conflict-safe rendering.
+
+- **Testing**
+  - Unit: encode/decode, indexes, replaceable semantics, auth, limits.
+  - Integration: multi-peer replication, offline/online transitions, DM access control, deletion/expiration.
+  - Load/chaos: ingest/sub fanout, partition/remerge, snapshot/restore drills.
+
+- **Milestones**
+  - M0: Relay scaffold + info doc + client local cache + basic indexes/reads. 
+  - M1: Auth, limits, replaceables, deletions, expirations, observability. [completed]
+    - Implemented new auth system with challenge/response endpoint and session binding.
+    - Added replaceable events with kinds 0/3/41 stored under `replaceable/<pubkey>/<kind>`.
+    - Implemented deletions endpoint `/events/delete` which tombstones and optionally nulls blobs.
+    - Added expirations namespace `expires/<ts>/<id>` with a janitor that purges expired events.
+    - Introduced structured JSON logs for key events and peer connects/disconnects.
+  - M2: NIP-05, pay hooks, DM gating, geo peering (5 nodes), snapshots. [completed]
+    - Added env-configured GUN peers via `GUN_PEERS`.
+    - Implemented NIP-05 verification modes (`NIP05_MODE=disabled|passive|enforced`) with caching, domain allow/deny, TTL.
+    - Implemented DM gating and inbox indexing for kinds 4/44/1059; added `GET /dms` (auth required).
+    - Implemented pay-to-relay adapters:
+      - LNBits: `POST /pay/invoice` and `POST /pay/confirm` (by payment_hash).
+      - CLN REST (Rune): `POST /pay/invoice` and `POST /pay/confirm` (by payment_hash or label).
+      - Persist paid admissions in GUN at `pay/paid/<pubkey>`; hydrate on startup.
+      - Added `GET /pay/status` and DEV `POST /pay/mock/credit`.
+    - Implemented snapshots/export:
+      - `POST /snapshots/export` copies `RADATA_DIR` to `SNAPSHOT_DIR/<timestamp>`.
+      - `GET /snapshots` lists available snapshots.
+    - Added `GET /peers` to inspect configured peers.
+  - M3: Hardening (perf/abuse), chaos tests, deployment/CI/CD.
+    - Implemented policy gates: AUTHOR_WHITELIST/AUTHOR_BLACKLIST envs; reject future timestamps via REJECT_FUTURE_SECONDS.
+    - Added per-pubkey rate limiting (PER_PUBKEY_RPS) and extended metrics (rejected counters).
+    - Added request IDs, readiness endpoint `/ready`, and graceful shutdown (SIGINT/SIGTERM).
+    - Enhanced logs to include `reqId` for event publications.
+
+  Progress (M0):
+  - Implemented Node.js GUN relay (Express + Gun.serve + radisk + axe) with CORS and `/.well-known/relay.json`.
+  - Added minimal browser client (IndexedDB via radisk), basic write/read demo, and connectivity logging.
+  - package.json with start scripts and ESM enabled.
+
+  Progress (M1):
+  - Added global rate limiting (messages/sec) and payload size caps (event/ws) enforced on inbound messages.
+  - Exposed Prometheus-style metrics at `/metrics` (connections, messages, drops, uptime, puts/gets).
+  - Added background expiration janitor for demo feed entries (configurable TTL via `FEED_TTL_MS`).
+  - Implemented auth:
+    - `/auth/challenge` issues a challenge.
+    - `/auth/verify_nip42` verifies a signed kind 22242 event using `nostr-tools` and establishes a session.
+    - Legacy `/auth/verify` kept as placeholder (non-crypto) for now.
+  - Implemented replaceables: kinds 0/3/41 stored under `replaceable/<pubkey>/<kind>`; param-replaceables (30000–39999) keyed by `d` tag under `p_replaceable/<pubkey>/<kind>/<d>`.
+  - Implemented deletions endpoint `/events/delete` which tombstones and optionally nulls blobs.
+  - Implemented general expirations namespace `expires/<ts>/<id>` with a janitor that purges expired events.
+  - Added structured JSON logs for key events and peer connects/disconnects.

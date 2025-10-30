@@ -1,0 +1,19 @@
+{
+  "name": "gun-relay",
+  "version": "0.1.0",
+  "private": true,
+  "description": "GUN-only relay scaffold with NIP-11-like info and browser client (Milestone 0)",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "NODE_ENV=development node server.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2",
+    "gun": "latest",
+    "nostr-tools": "latest",
+    "ws": "^8.17.1"
+  }
+}
