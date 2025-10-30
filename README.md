@@ -198,4 +198,4 @@ curl -s "http://localhost:7000/search?kinds=1&since=1700000000&limit=100&q=relay
 - If the browser client can’t connect, verify the console and that `/gun` is reachable over WS
 - For Nostr clients, ensure you are connecting to the shim port (`7400` by default)
 - Check `/metrics` for drops due to size or rate limits
-- If enabling pay-to-relay, ensure LNBits or CLN REST credentials are valid
+- If enabling pay-to-relay, ensure LNBits or CLN REST credentials are valid# GunDB-Relay
